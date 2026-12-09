@@ -2,7 +2,7 @@ name: Crawl Meal Menu
 
 on:
   schedule:
-    - cron: '0 4 * * 1'  # 매주 월요일 오후 1시 KST (UTC 월요일 04:00)
+    - cron: '0 2 * * 1'  # 매주 월요일 오전 11시 KST (UTC 월요일 02:00)
   workflow_dispatch: # GitHub 웹 UI의 Actions 탭에서 버튼 클릭으로 수동 실행 지원
 
 permissions:
