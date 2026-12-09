@@ -1,20 +1,19 @@
-
 name: Crawl Meal Menu
 
 on:
   schedule:
-    - cron: '0 1 * * *'
-  workflow_dispatch:
+    - cron: '0 1 * * *'  # 매일 아침 KST 10:00 (UTC 01:00)
+  workflow_dispatch: # GitHub 웹 UI의 Actions 탭에서 버튼 클릭으로 수동 실행 지원
 
 permissions:
   contents: write
 
 jobs:
   crawl:
-    runs-on: self-hosted
-    defaults:
-      run:
-        shell: powershell -ExecutionPolicy Bypass -NoProfile -Command {0}
+    # self-hosted 러너(사무실 PC) 의존 제거: GitHub 호스티드 러너에서
+    # 게시판 주소 → 이미지 다운로드 → OCR 파싱 → 커밋까지 전부 수행한다.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -23,19 +22,16 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Configure Git safe directory
-        run: |
-          $repoPath = $env:GITHUB_WORKSPACE -replace '\\', '/'
-          git config --global --add safe.directory "$repoPath"
-
-      - name: Add Python to PATH
-        run: |
-          "C:\Users\AXBIS\AppData\Local\Programs\Python\Python312" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "C:\Users\AXBIS\AppData\Local\Programs\Python\Python312\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
 
       - name: Install dependencies
         run: |
-          python -m pip install -q requests beautifulsoup4 pillow paddleocr paddlepaddle
+          python -m pip install --upgrade pip
+          pip install -q requests beautifulsoup4 pillow paddleocr paddlepaddle
 
       - name: Run meal crawler
         run: |
@@ -43,39 +39,37 @@ jobs:
 
       - name: Commit and push updated meal data
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add meal_output/
-          $changes = git status --porcelain meal_output/
-
-          if (-not $changes) {
-            Write-Host "No changes in meal_output to commit."
-          } else {
-            $today = (Get-Date).ToString("yyyy-MM-dd")
-            git commit -m "chore(auto): update meal menu data [$today]"
-            if ($LASTEXITCODE -ne 0) { throw "Git commit failed" }
-
+          if git diff --cached --quiet; then
+            echo "No changes in meal_output to commit."
+          else
+            git commit -m "chore(auto): update meal menu data [$(date +%F)]"
             git pull --rebase origin main
-            if ($LASTEXITCODE -ne 0) { throw "Git pull --rebase failed" }
-
             git push origin HEAD:main
-            if ($LASTEXITCODE -ne 0) { throw "Git push failed" }
-          }
+          fi
 
       - name: Notify crawl failure
         if: failure()
         env:
           CRAWL_FAILURE_WEBHOOK: ${{ secrets.CRAWL_FAILURE_WEBHOOK }}
         run: |
-          if ([string]::IsNullOrEmpty($env:CRAWL_FAILURE_WEBHOOK)) {
-            Write-Host "CRAWL_FAILURE_WEBHOOK 시크릿 미설정 - 알림을 건너뜁니다."
+          # Discord 웹훅 형식({"content": ...}). 슬랙은 {"text": ...}로 변경 필요.
+          if [ -z "$CRAWL_FAILURE_WEBHOOK" ]; then
+            echo "CRAWL_FAILURE_WEBHOOK 시크릿 미설정 - 알림을 건너뜁니다."
             exit 0
-          }
-
-          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          $message = "구내식 메뉴 크롤링 실패 - 확인 필요: $runUrl"
-          $payload = @{ content = $message } | ConvertTo-Json
-          $body = [System.Text.Encoding]::UTF8.GetBytes($payload)
-
-          Invoke-RestMethod -Uri $env:CRAWL_FAILURE_WEBHOOK -Method Post -Body $body -ContentType "application/json; charset=utf-8"
+          fi
+          export RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          payload = json.dumps({
+              "content": f"구내식 메뉴 크롤링 실패 - 확인 필요: {os.environ['RUN_URL']}"
+          }).encode("utf-8")
+          req = urllib.request.Request(
+              os.environ["CRAWL_FAILURE_WEBHOOK"],
+              data=payload,
+              headers={"Content-Type": "application/json; charset=utf-8"},
+          )
+          urllib.request.urlopen(req)
+          PY
