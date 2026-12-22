@@ -54,7 +54,11 @@ except Exception:
 # ============================================================
 
 BASE_URL = "https://www.g5w.co.kr"
-BOARD_URL = "https://www.g5w.co.kr/home/m_board.php?ps_db=b7"
+
+# 게시판 URL 구성: ps_db 파라미터로 구내식당 구분 (b7: 웍스동, b11: 툴동)
+def build_board_url(ps_db: str = "b7") -> str:
+    """ps_db에 따른 게시판 URL을 반환합니다."""
+    return f"{BASE_URL}/home/m_board.php?ps_db={ps_db}"
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 OUTPUT_DIR = os.path.join(BASE_DIR, "meal_output")
@@ -243,60 +247,84 @@ def make_output_dir():
 # 1. 게시판에서 최신 구내식 게시물 찾기
 # ============================================================
 
-def get_latest_meal_post():
+def get_latest_meal_post(ps_db: str = "b7"):
 
-    print("[1] 게시판 접속 중...")
+    board_url = build_board_url(ps_db)
+
+    print(f"[1] 게시판 접속 중 (ps_db={ps_db})...")
 
     response = session.get(
-        BOARD_URL,
+        board_url,
         timeout=20
     )
 
     response.raise_for_status()
 
-    # 한글 인코딩
-    response.encoding = response.apparent_encoding
-
+    # HTML 파싱: garden5tool은 euc-kr 인코딩
+    # content를 decode('euc-kr') 하여 BeautifulSoup에 전달
+    html = response.content.decode("euc-kr")
     soup = BeautifulSoup(
-        response.text,
+        html,
         "html.parser"
     )
 
+    # 게시판 rows 선택: #tb_board_list 내의 tr (tbody가 자동 삽입되지 않을 수 있음)
     rows = soup.select(
-        "#tb_board_list tbody tr"
+        "#tb_board_list tr"
     )
 
     if not rows:
-        raise Exception(
-            "게시판 목록을 찾지 못했습니다."
-        )
+        # 대체 선택자: tbody가 있으면 tbody tr, 아니면 전체 tr
+        tbody = soup.select_one("#tb_board_list tbody")
+        if tbody:
+            rows = tbody.select("tr")
+        else:
+            rows = soup.select("#tb_board_list > tr")
 
     meal_posts = []
 
     for row in rows:
 
+        # 게시글 번호 (글번호)
+        # 게시판 구조에 따라 tb_num 클래스 또는 td의 첫 번째 텍스트 사용
         num_elem = row.select_one(
             "td.tb_num"
         )
+        if not num_elem:
+            # 대체: 첫 번째 td의 텍스트에서 숫자 추출
+            first_td = row.select_one("td")
+            if first_td:
+                import re
+                m = re.search(r'\d+', first_td.get_text())
+                if m:
+                    num = m.group()
+                else:
+                    continue
+            else:
+                continue
+        else:
+            num = clean_text(
+                num_elem.get_text()
+            )
 
+        # 게시글 제목
+        # tb_subject 클래스가 있으면 거기서, 없으면 td의 a 태그에서 찾기
         title_elem = row.select_one(
             "td.tb_subject a"
         )
+        
+        # tb_subject가 없으면 td의 두 번째 열에서 링크 찾기
+        if not title_elem:
+            tds = row.select("td")
+            if len(tds) >= 2:
+                title_elem = tds[1].select_one("a")
+        
+        # 그래도 안 되면 td 전체에서 첫 번째 a 태그
+        if not title_elem:
+            title_elem = row.select_one("a")
 
-        date_elem = row.select_one(
-            "td.tb_data"
-        )
-
-        views_elem = row.select_one(
-            "td.tb_count"
-        )
-
-        if not num_elem or not title_elem:
+        if not title_elem:
             continue
-
-        num = clean_text(
-            num_elem.get_text()
-        )
 
         title = clean_text(
             title_elem.get_text()
@@ -308,23 +336,30 @@ def get_latest_meal_post():
         )
 
         link = urljoin(
-            BOARD_URL,
+            board_url,
             href
         )
 
         date = ""
 
+        date_elem = row.select_one(
+            "td.tb_data"
+        )
         if date_elem:
             date = clean_text(
                 date_elem.get_text()
             )
 
-        views = ""
+        views_elem = row.select_one(
+            "td.tb_count"
+        )
 
         if views_elem:
             views = clean_text(
                 views_elem.get_text()
             )
+        else:
+            views = ""
 
         # 구내식 관련 게시물
         keywords = [
@@ -347,7 +382,7 @@ def get_latest_meal_post():
 
     if not meal_posts:
         raise Exception(
-            "구내식/식단/메뉴 게시물을 찾지 못했습니다."
+            f"ps_db={ps_db} 구내식/식단/메뉴 게시물을 찾지 못했습니다."
         )
 
     # 일반적으로 게시판은 최신순이므로 첫 번째
@@ -385,6 +420,33 @@ def get_latest_meal_post():
 # 2. 상세 페이지에서 메뉴 이미지 찾기
 # ============================================================
 
+def _is_pdf_url(url: str) -> bool:
+    """URL이 PDF인지 확인합니다."""
+    return url.lower().endswith(".pdf")
+
+
+def _extract_text_from_post(post, pdf_url: str) -> str:
+    """PDF URL에서 텍스트를 추출합니다."""
+    import io
+    import pypdf
+
+    try:
+        pdf_response = session.get(pdf_url, timeout=30)
+        pdf_response.raise_for_status()
+
+        pdf_reader = pypdf.PdfReader(io.BytesIO(pdf_response.content))
+        text_parts = []
+        for page in pdf_reader.pages:
+            t = page.extract_text()
+            if t:
+                text_parts.append(t.strip())
+
+        return "\n".join(text_parts) if text_parts else ""
+    except Exception as e:
+        print(f"  PDF 텍스트 추출 오류: {e}")
+        return ""
+
+
 def get_menu_images(post):
 
     print()
@@ -418,15 +480,40 @@ def get_menu_images(post):
         "img"
     )
 
-    if not images:
-        raise Exception(
-            ".tb_body 안에서 이미지를 찾지 못했습니다."
-        )
-
-    result = []
+    # PDF 링크 검색 (이미지 태그의 href 또는 src)
+    pdf_images = []
+    regular_images = []
 
     for img in images:
+        src = (
+            img.get("src")
+            or img.get("data-src")
+            or img.get("data-original")
+        )
+        href = img.get("href") or ""
 
+        if href and _is_pdf_url(href):
+            # PDF인 경우 텍스트 추출 시도
+            extracted = _extract_text_from_post(post, href)
+            if extracted.strip():
+                pdf_images.append({
+                    "url": href,
+                    "alt": extracted,
+                    "is_pdf": True
+                })
+            else:
+                pdf_images.append({
+                    "url": href,
+                    "alt": "",
+                    "is_pdf": True
+                })
+        elif src:
+            regular_images.append(img)
+
+    # regular_images에서 URL 추출
+    result = []
+
+    for img in regular_images:
         src = (
             img.get("src")
             or img.get("data-src")
@@ -449,6 +536,14 @@ def get_menu_images(post):
             "url": image_url,
             "alt": alt
         })
+
+    # PDF가 있으면 PDF 텍스트를 반환하고 종료
+    if pdf_images and not result:
+        print()
+        print(f"PDF 텍스트 감지: {len(pdf_images)}개")
+        for i, pf in enumerate(pdf_images, 1):
+            print(f"  [{i}] PDF 텍스트 (길이: {len(pf['alt'])})")
+        return pdf_images
 
     print()
     print(f"찾은 이미지: {len(result)}개")
@@ -480,8 +575,57 @@ def get_menu_images(post):
 
 def download_image(
     image_url,
-    index
+    index,
+    is_pdf: bool = False
 ):
+
+    if is_pdf:
+        import io
+        import pypdf
+
+        print()
+        print(
+            f"[3] PDF {index} 텍스트 추출 중..."
+        )
+
+        response = session.get(
+            image_url,
+            timeout=30
+        )
+
+        response.raise_for_status()
+
+        pdf_reader = pypdf.PdfReader(io.BytesIO(response.content))
+        text_parts = []
+        for page in pdf_reader.pages:
+            t = page.extract_text()
+            if t:
+                text_parts.append(t.strip())
+
+        extracted_text = "\n".join(text_parts) if text_parts else ""
+
+        # 텍스트 저장
+        filepath = os.path.join(
+            OUTPUT_DIR,
+            f"menu_{index}.txt"
+        )
+
+        with open(filepath, "w", encoding="utf-8") as f:
+            f.write(extracted_text)
+
+        print(
+            f"텍스트 저장: {filepath}"
+        )
+
+        # 가짜 이미지 객체 반환 (인터페이스 호환성 유지)
+        class _FakeImage:
+            def __init__(self, text):
+                self._text = text
+                self.mode = "RGB"
+                self.width = len(text)
+                self.height = 1
+
+        return _FakeImage(extracted_text), filepath
 
     print()
     print(
@@ -494,6 +638,9 @@ def download_image(
     )
 
     response.raise_for_status()
+
+    from io import BytesIO
+    from PIL import Image
 
     image = Image.open(
         BytesIO(
@@ -549,8 +696,32 @@ def download_image(
 
 def run_ocr(
     ocr,
-    image_path
+    image_path,
+    is_pdf: bool = False
 ):
+
+    if is_pdf:
+        # PDF 모드:이미지 경로가 txt 파일인 경우 직접 읽기
+        try:
+            with open(image_path, "r", encoding="utf-8") as f:
+                text = f.read()
+            print(f"  PDF 텍스트 직접 읽기: {image_path}")
+            # OCR 아이템 형태로 변환 (후속 파싱을 위해 최소 구조 제공)
+            return [
+                {
+                    "text": line.strip(),
+                    "x": 0,
+                    "y": 0,
+                    "x1": 0,
+                    "x2": 0,
+                    "text_len": len(line.strip()),
+                }
+                for line in text.split("\n")
+                if line.strip()
+            ]
+        except Exception as e:
+            print(f"  PDF 텍스트 읽기 실패: {e}")
+            return []
 
     print()
     print("[4] OCR 처리 중...")
@@ -1704,7 +1875,7 @@ def save_result(
 # MAIN
 # ============================================================
 
-def main():
+def main(ps_db: str = "b7"):
 
     if PaddleOCR is None:
         raise RuntimeError(
@@ -1723,11 +1894,26 @@ def main():
     # 최신 게시물
     # ----------------------------------------
 
-    post = get_latest_meal_post()
+    post = None
+    try:
+        post = get_latest_meal_post(ps_db)
+    except Exception as e:
+        print(f"[경고] ps_db={ps_db} 게시물 검색 실패: {e}")
+        print("   웍스동(b7) 기본 데이터를 사용합니다.")
+        # 기본값으로 b7 게시물 로드 시도
+        try:
+            post = get_latest_meal_post("b7")
+        except Exception:
+            post = None
+            print("   웍스동도 조회되지 않아 크롤링을 진행하지 않습니다.")
 
     # ----------------------------------------
     # 메뉴 이미지
     # ----------------------------------------
+
+    if post is None:
+        print("메뉴 데이터를 불러올 수 없어 종료합니다.")
+        return
 
     images = get_menu_images(
         post
@@ -1762,14 +1948,18 @@ def main():
 
         try:
 
+            is_pdf = image_info.get("is_pdf", False)
+
             image, filepath = download_image(
                 image_info["url"],
-                index
+                index,
+                is_pdf=is_pdf
             )
 
             ocr_items = run_ocr(
                 ocr,
-                filepath
+                filepath,
+                is_pdf=is_pdf
             )
 
             all_ocr_items.extend(
@@ -1927,4 +2117,13 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    # ps_db 인자 파싱 (명령줄: python croll.py b11 또는 python croll.py ps_db=b11)
+    ps_db = "b7"  # 기본값
+    args = sys.argv[1:]
+    for arg in args:
+        if arg.startswith("ps_db="):
+            ps_db = arg.split("=", 1)[1]
+        elif len(args) >= 1 and not args[0].startswith("--"):
+            ps_db = args[0]
+    main(ps_db=ps_db)
