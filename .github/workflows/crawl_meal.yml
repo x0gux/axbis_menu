@@ -47,9 +47,15 @@ jobs:
 
       - name: Set up Tool crawler environment
         if: runner.os == 'Windows'
+        shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
-          py -3.12 -m venv .venv
-          cygpath -wa .venv/Scripts >> "$GITHUB_PATH"
+          $python = Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'
+          & $python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          (Resolve-Path .venv/Scripts).Path | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          # Select Git Bash for subsequent steps (System32/bash.exe starts WSL).
+          $gitRoot = Split-Path (Split-Path (Get-Command git.exe).Source)
+          (Join-Path $gitRoot 'bin') | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Install dependencies
         run: |
