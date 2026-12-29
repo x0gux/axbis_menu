@@ -6,12 +6,25 @@ from urllib.parse import quote, urljoin
 from bs4 import BeautifulSoup
 
 
-def read_tool_menu(session, post_url):
+# This board updates the PDF on a permanent notice instead of creating a new post.
+TOOL_POST_URL = "https://garden5tool.com/home/m_view.php?ps_db=b11&ps_boid=79&ps_mode=&"
+
+
+def read_tool_menu(session):
     import pymupdf
 
-    response = session.get(post_url, timeout=20)
+    response = session.get(TOOL_POST_URL, timeout=20)
     response.raise_for_status()
     page = BeautifulSoup(response.content.decode("cp949"), "html.parser")
+    metadata = {}
+    for row in page.select("#tb_board_view tr"):
+        heading, value = row.select_one("th.tb_subject"), row.select_one("td.tb_content")
+        if heading and value:
+            metadata[heading.get_text(strip=True)] = value.get_text(" ", strip=True)
+    stamp = metadata.get("날짜", "")
+    views = re.search(r"조회수\s*:\s*([\d,]+)", stamp)
+    post = {"num": "79", "title": metadata["제목"], "link": response.url,
+            "date": stamp.split(" ")[0], "views": views.group(1) if views else ""}
     attachment = next(
         (a for a in page.select('a[href*="download.php"]')
          if a.get_text(strip=True).lower().endswith(".pdf") and "식단" in a.get_text()),
@@ -19,7 +32,7 @@ def read_tool_menu(session, post_url):
     )
     if attachment is None:
         raise ValueError("툴동 게시물에 식단 PDF가 없습니다.")
-    url = quote(urljoin(post_url, attachment["href"]), safe="/:?&=%+", encoding="cp949")
+    url = quote(urljoin(response.url, attachment["href"]), safe="/:?&=%+", encoding="cp949")
     pdf = session.get(url, timeout=30)
     pdf.raise_for_status()
     with pymupdf.open(stream=pdf.content, filetype="pdf") as document:
@@ -28,8 +41,8 @@ def read_tool_menu(session, post_url):
                 daily = parse_tool_table(table.extract())
                 if daily:
                     image = page.select_one(".tb_body img[src]")
-                    images = [{"url": urljoin(post_url, image["src"]), "alt": image.get("alt", "")}] if image else []
-                    return daily, images, sheet.get_text().splitlines()
+                    images = [{"url": urljoin(response.url, image["src"]), "alt": image.get("alt", "")}] if image else []
+                    return post, daily, images, sheet.get_text().splitlines()
     raise ValueError("툴동 PDF에서 날짜와 중식 메뉴를 읽을 수 없습니다.")
 
 

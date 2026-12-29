@@ -99,6 +99,7 @@ def _correct_ocr_text(text):
 
 session = requests.Session()
 session.headers.update(HEADERS)
+session.mount("https://", requests.adapters.HTTPAdapter(max_retries=2))
 
 
 # ============================================================
@@ -1863,17 +1864,17 @@ def save_result(
 def main(ps_db: str = "b7"):
 
     restaurant = Restaurant(ps_db)
-    post = get_latest_meal_post(restaurant.value)
     output_dir = menu_directory(OUTPUT_DIR, restaurant)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if restaurant == Restaurant.TOOL:
         from tool_menu import read_tool_menu
-        daily, images, lines = read_tool_menu(session, post["link"])
+        post, daily, images, lines = read_tool_menu(session)
         service_dates = [day["date"] for day in daily.values() if day["courses"]]
         period = f"{min(service_dates)}~{max(service_dates)}"
         return save_result(post, images, daily, lines, period, output_dir)
 
+    post = get_latest_meal_post(restaurant.value)
     _patch_paddle_onednn()
     from paddleocr import PaddleOCR
 
