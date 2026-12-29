@@ -4,9 +4,12 @@ import os
 import re
 import json
 import datetime
+from tempfile import NamedTemporaryFile
+
+from meal_store import OUTPUT_DIR, Restaurant, menu_directory
 import requests
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin
+from urllib.parse import parse_qs, urljoin, urlsplit
 from io import BytesIO
 from PIL import Image
 
@@ -37,31 +40,19 @@ def _patch_paddle_onednn():
     except Exception:
         pass
 
-
-_patch_paddle_onednn()
-
-# pyrefly: ignore [missing-import]
-try:
-    from paddleocr import PaddleOCR
-except Exception:
-    # paddleocr 미설치 환경에서도 순수 파싱 함수들을 import해
-    # 단위/회귀 테스트를 실행할 수 있도록 격리한다.
-    PaddleOCR = None
-
-
 # ============================================================
 # 설정
 # ============================================================
 
-BASE_URL = "https://www.g5w.co.kr"
+BOARD_URLS = {
+    Restaurant.WORKS: "https://www.g5w.co.kr/home/m_board.php?ps_db=b7",
+    Restaurant.TOOL: "https://garden5tool.com/home/m_board.php?ps_db=b11",
+}
 
-# 게시판 URL 구성: ps_db 파라미터로 구내식당 구분 (b7: 웍스동, b11: 툴동)
+
 def build_board_url(ps_db: str = "b7") -> str:
-    """ps_db에 따른 게시판 URL을 반환합니다."""
-    return f"{BASE_URL}/home/m_board.php?ps_db={ps_db}"
+    return BOARD_URLS[Restaurant(ps_db)]
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-OUTPUT_DIR = os.path.join(BASE_DIR, "meal_output")
 
 HEADERS = {
     "User-Agent": (
@@ -108,6 +99,7 @@ def _correct_ocr_text(text):
 
 session = requests.Session()
 session.headers.update(HEADERS)
+session.mount("https://", requests.adapters.HTTPAdapter(max_retries=2))
 
 
 # ============================================================
@@ -262,7 +254,7 @@ def get_latest_meal_post(ps_db: str = "b7"):
 
     # HTML 파싱: garden5tool은 euc-kr 인코딩
     # content를 decode('euc-kr') 하여 BeautifulSoup에 전달
-    html = response.content.decode("euc-kr")
+    html = response.content.decode("cp949")
     soup = BeautifulSoup(
         html,
         "html.parser"
@@ -373,7 +365,7 @@ def get_latest_meal_post(ps_db: str = "b7"):
             for keyword in keywords
         ):
             meal_posts.append({
-                "num": num,
+                "num": num or parse_qs(urlsplit(link).query).get("ps_boid", [""])[0],
                 "title": title,
                 "link": link,
                 "date": date,
@@ -1724,7 +1716,8 @@ def save_result(
     images,
     daily_menus,
     ocr_lines,
-    period
+    period,
+    output_dir=OUTPUT_DIR,
 ):
 
     print()
@@ -1742,28 +1735,9 @@ def save_result(
         ).isoformat(),
     }
 
-    # JSON
-    json_path = os.path.join(
-        OUTPUT_DIR,
-        "menu.json"
-    )
-
-    with open(
-        json_path,
-        "w",
-        encoding="utf-8"
-    ) as f:
-
-        json.dump(
-            result,
-            f,
-            ensure_ascii=False,
-            indent=2
-        )
-
     # TXT - 날짜별 정리
     txt_path = os.path.join(
-        OUTPUT_DIR,
+        output_dir,
         "menu.txt"
     )
 
@@ -1836,7 +1810,7 @@ def save_result(
         for date_key, menu in daily_menus.items():
             date_str = menu["date"]
             day_path = os.path.join(
-                OUTPUT_DIR,
+                output_dir,
                 f"menu_{date_str}.json"
             )
             with open(
@@ -1860,6 +1834,18 @@ def save_result(
                 f"날짜별 JSON: {day_path}"
             )
 
+    # Publish the weekly snapshot last. Readers always see a complete JSON file.
+    json_path = os.path.join(output_dir, "menu.json")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=output_dir, delete=False) as tmp:
+        temp_path = tmp.name
+    try:
+        with open(temp_path, "w", encoding="utf-8") as stream:
+            json.dump(result, stream, ensure_ascii=False, indent=2)
+        os.replace(temp_path, json_path)
+    finally:
+        if os.path.exists(temp_path):
+            os.unlink(temp_path)
+
     print(
         f"JSON 저장: {json_path}"
     )
@@ -1877,43 +1863,20 @@ def save_result(
 
 def main(ps_db: str = "b7"):
 
-    if PaddleOCR is None:
-        raise RuntimeError(
-            "paddleocr가 설치되어 있지 않아 크롤링을 실행할 수 없습니다. "
-            "`python3 -m pip install paddlepaddle paddleocr` 후 다시 시도하세요."
-        )
+    restaurant = Restaurant(ps_db)
+    output_dir = menu_directory(OUTPUT_DIR, restaurant)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    print()
-    print("=" * 70)
-    print("구내식 메뉴 자동 크롤러")
-    print("=" * 70)
+    if restaurant == Restaurant.TOOL:
+        from tool_menu import read_tool_menu
+        post, daily, images, lines = read_tool_menu(session)
+        service_dates = [day["date"] for day in daily.values() if day["courses"]]
+        period = f"{min(service_dates)}~{max(service_dates)}"
+        return save_result(post, images, daily, lines, period, output_dir)
 
-    make_output_dir()
-
-    # ----------------------------------------
-    # 최신 게시물
-    # ----------------------------------------
-
-    post = None
-    try:
-        post = get_latest_meal_post(ps_db)
-    except Exception as e:
-        print(f"[경고] ps_db={ps_db} 게시물 검색 실패: {e}")
-        print("   웍스동(b7) 기본 데이터를 사용합니다.")
-        # 기본값으로 b7 게시물 로드 시도
-        try:
-            post = get_latest_meal_post("b7")
-        except Exception:
-            post = None
-            print("   웍스동도 조회되지 않아 크롤링을 진행하지 않습니다.")
-
-    # ----------------------------------------
-    # 메뉴 이미지
-    # ----------------------------------------
-
-    if post is None:
-        print("메뉴 데이터를 불러올 수 없어 종료합니다.")
-        return
+    post = get_latest_meal_post(restaurant.value)
+    _patch_paddle_onednn()
+    from paddleocr import PaddleOCR
 
     images = get_menu_images(
         post
@@ -2043,23 +2006,7 @@ def main(ps_db: str = "b7"):
     )
 
     # ----------------------------------------
-    # 결과 저장
-    # ----------------------------------------
-
-    result = save_result(
-        post,
-        images,
-        daily_menus,
-        all_lines,
-        period
-    )
-
-    # ----------------------------------------
-    # 파싱 품질 검증 (심각 이상 시 예외로 실패 처리)
-    # 저장은 먼저 수행해 로컬 디버깅을 가능하게 하고,
-    # CI에서는 이 예외로 커밋/푸시가 중단되며 실패 알림이 발생한다.
-    # ----------------------------------------
-
+    # 파싱 품질 검증 후 결과 저장
     parse_warnings, severe_issues = validate_daily_menus(daily_menus)
 
     for warning in parse_warnings:
@@ -2073,6 +2020,8 @@ def main(ps_db: str = "b7"):
             "파싱 결과에 심각한 구조 이상이 있습니다: "
             + " ".join(severe_issues)
         )
+
+    save_result(post, images, daily_menus, all_lines, period, output_dir)
 
     # ----------------------------------------
     # 최종 출력
