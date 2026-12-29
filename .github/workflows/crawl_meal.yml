@@ -5,6 +5,10 @@ on:
     - cron: '5 2 * * 1'  # 매주 월요일 오전 11시 KST (UTC 월요일 02:00)
   workflow_dispatch: # GitHub 웹 UI의 Actions 탭에서 버튼 클릭으로 수동 실행 지원
 
+concurrency:
+  group: meal-crawl-${{ github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
 
@@ -12,6 +16,11 @@ jobs:
   crawl:
     # self-hosted 러너(사무실 PC) 의존 제거: GitHub 호스티드 러너에서
     # 게시판 주소 → 이미지 다운로드 → OCR 파싱 → 커밋까지 전부 수행한다.
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        restaurant: [b7, b11]
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -31,11 +40,14 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -q requests beautifulsoup4 pillow paddleocr paddlepaddle
+          pip install -q -r requirements-crawl.txt
+          if [ "${{ matrix.restaurant }}" = b7 ]; then
+            pip install -q paddleocr paddlepaddle
+          fi
 
       - name: Run meal crawler
         run: |
-          python croll.py
+          python croll.py ${{ matrix.restaurant }}
 
       - name: Commit and push updated meal data
         run: |
@@ -46,8 +58,8 @@ jobs:
             echo "No changes in meal_output to commit."
           else
             git commit -m "chore(auto): update meal menu data [$(date +%F)]"
-            git pull --rebase origin main
-            git push origin HEAD:main
+            git pull --rebase origin "$GITHUB_REF_NAME"
+            git push origin "HEAD:$GITHUB_REF_NAME"
           fi
 
       - name: Notify crawl failure

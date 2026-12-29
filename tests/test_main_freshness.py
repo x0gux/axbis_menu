@@ -92,7 +92,8 @@ def test_meal_without_data_returns_message(monkeypatch, tmp_path):
     result = main.meal()
 
     assert "message" in result
-    assert "daily_menus" not in result
+    assert result["daily_menus"] == {}
+    assert result["is_stale"] is True
 
 
 def test_meal_refresh_returns_current_data(monkeypatch, tmp_path):

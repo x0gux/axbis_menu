@@ -1,2 +1,4 @@
+-r requirements.txt
+-r requirements-crawl.txt
 pytest
 httpx
