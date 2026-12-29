@@ -16,7 +16,6 @@ jobs:
   crawl:
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         include:
           - restaurant: b7
@@ -39,7 +38,6 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up Python
-        if: runner.os == 'Linux'
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -49,8 +47,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell -NoProfile -ExecutionPolicy Bypass -File {0}
         run: |
-          $python = Join-Path $env:LOCALAPPDATA 'Programs/Python/Python312/python.exe'
-          & $python -m venv .venv
+          python -m venv .venv
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           (Resolve-Path .venv/Scripts).Path | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
           # Select Git Bash for subsequent steps (System32/bash.exe starts WSL).
@@ -78,8 +75,12 @@ jobs:
             echo "No changes in meal_output to commit."
           else
             git commit -m "chore(auto): update meal menu data [$(date +%F)]"
-            git pull --rebase origin "$GITHUB_REF_NAME"
-            git push origin "HEAD:$GITHUB_REF_NAME"
+            # The other restaurant may publish between our fetch and push.
+            for attempt in 1 2 3; do
+              git pull --rebase origin "$GITHUB_REF_NAME"
+              if git push origin "HEAD:$GITHUB_REF_NAME"; then exit 0; fi
+            done
+            exit 1
           fi
 
       - name: Notify crawl failure
