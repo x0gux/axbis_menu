@@ -1,8 +1,21 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": {
-    "main.py": {
-      "maxDuration": 60
+  "services": {
+    "menu": {
+      "root": ".",
+      "framework": "fastapi",
+      "entrypoint": "main:app",
+      "functions": { "main.py": { "maxDuration": 60 } }
+    },
+    "tool": {
+      "root": ".",
+      "framework": "fastapi",
+      "entrypoint": "tool_worker:app",
+      "functions": { "tool_worker.py": { "regions": ["icn1"], "maxDuration": 240 } }
     }
-  }
+  },
+  "rewrites": [
+    { "source": "/internal/crawl-tool", "destination": { "service": "tool" } },
+    { "source": "/(.*)", "destination": { "service": "menu" } }
+  ]
 }

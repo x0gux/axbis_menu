@@ -7,6 +7,7 @@ import datetime
 from tempfile import NamedTemporaryFile
 
 from meal_store import OUTPUT_DIR, Restaurant, menu_directory
+from tool_menu import TOOL_BOARD_URL, collect_tool_menu
 import requests
 from bs4 import BeautifulSoup
 from urllib.parse import parse_qs, urljoin, urlsplit
@@ -46,7 +47,7 @@ def _patch_paddle_onednn():
 
 BOARD_URLS = {
     Restaurant.WORKS: "https://www.g5w.co.kr/home/m_board.php?ps_db=b7",
-    Restaurant.TOOL: "https://garden5tool.com/home/m_board.php?ps_db=b11",
+    Restaurant.TOOL: TOOL_BOARD_URL,
 }
 
 
@@ -1868,11 +1869,7 @@ def main(ps_db: str = "b7"):
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if restaurant == Restaurant.TOOL:
-        from tool_menu import read_tool_menu
-        post, daily, images, lines = read_tool_menu(session, build_board_url(restaurant.value))
-        service_dates = [day["date"] for day in daily.values() if day["courses"]]
-        period = f"{min(service_dates)}~{max(service_dates)}"
-        return save_result(post, images, daily, lines, period, output_dir)
+        return save_result(output_dir=output_dir, **collect_tool_menu(session))
 
     post = get_latest_meal_post(restaurant.value)
     _patch_paddle_onednn()
