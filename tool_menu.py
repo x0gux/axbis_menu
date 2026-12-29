@@ -1,19 +1,65 @@
 """Read the Tool cafeteria's weekly lunch and dinner grid from its PDF."""
 import re
 from datetime import date
-from urllib.parse import quote, urljoin
+from urllib.parse import parse_qs, quote, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
 
-# This board updates the PDF on a permanent notice instead of creating a new post.
-TOOL_POST_URL = "https://garden5tool.com/home/m_view.php?ps_db=b11&ps_boid=79&ps_mode=&"
+def find_tool_post(session, board_url):
+    """Rank weekly menus by service date, including posts pinned above newer ones."""
+    latest = None
+    page_number = 1
+    while True:
+        url = board_url if page_number == 1 else f"{board_url}&ps_page={page_number}"
+        response = session.get(url, timeout=20)
+        response.raise_for_status()
+        page = BeautifulSoup(response.content.decode("cp949"), "html.parser")
+        if page.select_one("#tb_board_list") is None:
+            raise ValueError("툴뉴스 게시판 목록을 읽을 수 없습니다.")
+        for row in page.select("#tb_board_list tr"):
+            link = row.select_one(":scope > td.tb_subject a[href]")
+            if not link or "식단표" not in "".join(link.stripped_strings).replace(" ", ""):
+                continue
+            post_url = urljoin(response.url, link["href"])
+            query = parse_qs(urlsplit(post_url).query)
+            num = query.get("ps_boid", [""])[0]
+            if query.get("ps_db") != ["b11"] or not num.isdecimal():
+                continue
+            title = link.get_text(" ", strip=True)
+            stamp = row.select_one("td.tb_data")
+            posted = stamp.get_text(strip=True) if stamp else ""
+            # A pinned notice may keep its original publication date for years.
+            match = re.search(r"(\d{4})[.\-/년]\s*(\d{1,2})[.\-/월]\s*(\d{1,2})", title)
+            start = posted
+            if match:
+                try:
+                    start = date(*map(int, match.groups())).isoformat()
+                except ValueError:
+                    pass  # Fall back to the publication date for a malformed title.
+            candidate = (start, posted, int(num), post_url)
+            if latest is None or candidate > latest:
+                latest = candidate
+
+        # The board renders pagination as numeric cells with location.href handlers.
+        next_page = page_number + 1
+        controls = page.select("[onclick*='m_board.php'][onclick*='ps_page='], a[href*='ps_page=']")
+        if not any(
+            re.search(rf"[?&]ps_page={next_page}(?!\d)", el.get("onclick") or el.get("href", ""))
+            for el in controls
+        ):
+            break
+        page_number = next_page
+    if latest is None:
+        raise ValueError("툴뉴스 목록에서 식단표를 찾지 못했습니다.")
+    return str(latest[2]), latest[3]
 
 
-def read_tool_menu(session):
+def read_tool_menu(session, board_url):
     import pymupdf
 
-    response = session.get(TOOL_POST_URL, timeout=20)
+    num, post_url = find_tool_post(session, board_url)
+    response = session.get(post_url, timeout=20)
     response.raise_for_status()
     page = BeautifulSoup(response.content.decode("cp949"), "html.parser")
     metadata = {}
@@ -23,7 +69,7 @@ def read_tool_menu(session):
             metadata[heading.get_text(strip=True)] = value.get_text(" ", strip=True)
     stamp = metadata.get("날짜", "")
     views = re.search(r"조회수\s*:\s*([\d,]+)", stamp)
-    post = {"num": "79", "title": metadata["제목"], "link": response.url,
+    post = {"num": num, "title": metadata["제목"], "link": response.url,
             "date": stamp.split(" ")[0], "views": views.group(1) if views else ""}
     attachment = next(
         (a for a in page.select('a[href*="download.php"]')

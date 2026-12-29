@@ -1869,7 +1869,7 @@ def main(ps_db: str = "b7"):
 
     if restaurant == Restaurant.TOOL:
         from tool_menu import read_tool_menu
-        post, daily, images, lines = read_tool_menu(session)
+        post, daily, images, lines = read_tool_menu(session, build_board_url(restaurant.value))
         service_dates = [day["date"] for day in daily.values() if day["courses"]]
         period = f"{min(service_dates)}~{max(service_dates)}"
         return save_result(post, images, daily, lines, period, output_dir)
