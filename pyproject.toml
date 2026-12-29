@@ -12,6 +12,3 @@ dependencies = [
     "PyMuPDF>=1.24",
     "PyJWT[crypto]>=2.10,<3",
 ]
-
-[tool.vercel]
-entrypoint = "main:app"
