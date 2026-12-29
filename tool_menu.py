@@ -6,6 +6,21 @@ from urllib.parse import parse_qs, quote, urljoin, urlsplit
 from bs4 import BeautifulSoup
 
 
+TOOL_BOARD_URL = "https://garden5tool.com/home/m_board.php?ps_db=b11"
+
+
+def collect_tool_menu(session):
+    post, daily, images, lines = read_tool_menu(session, TOOL_BOARD_URL)
+    service_dates = [day["date"] for day in daily.values() if day["courses"]]
+    return {
+        "post": post,
+        "daily_menus": daily,
+        "images": images,
+        "ocr_lines": lines,
+        "period": f"{min(service_dates)}~{max(service_dates)}",
+    }
+
+
 def find_tool_post(session, board_url):
     """Rank weekly menus by service date, including posts pinned above newer ones."""
     latest = None

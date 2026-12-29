@@ -1,8 +1,13 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "public",
   "functions": {
-    "main.py": {
-      "maxDuration": 60
-    }
-  }
+    "api/menu.py": { "maxDuration": 60, "includeFiles": "meal_output/**" },
+    "api/crawl.py": { "regions": ["icn1"], "maxDuration": 60 }
+  },
+  "rewrites": [
+    { "source": "/internal/crawl-tool", "destination": "/api/crawl" },
+    { "source": "/(.*)", "destination": "/api/menu" }
+  ]
 }
